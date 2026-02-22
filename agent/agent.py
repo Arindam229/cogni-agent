@@ -120,6 +120,79 @@ Remember: You represent Cognizance and IIT Roorkee. Be professional, accurate, a
             )
         return contents
 
+    async def _is_payment_issue(
+        self, user_input: str, model_name: Optional[str] = None
+    ) -> bool:
+        """Use the LLM to classify whether the message describes a payment issue
+        where the user paid but the frontend still shows 'Buy' instead of 'Bought'.
+
+        This function is async and calls the configured model via the GenAI SDK.
+        If the model call fails or returns an ambiguous response, fall back to a
+        lightweight keyword heuristic.
+        """
+        # Basic validation
+        if not user_input:
+            return False
+
+        # Build a concise classification prompt for the model
+        model_to_use = model_name if model_name else self.model_names[0]
+        prompt = (
+            "You are a concise classifier. Reply ONLY with 'YES' if the following user message "
+            "describes a payment issue where the user has completed payment but the website/frontend "
+            "still shows a 'Buy' button instead of marking the item as purchased ('Bought'). Reply "
+            "ONLY 'NO' otherwise. Do not add any extra text. Message:\n\n"
+            f"{user_input}"
+        )
+
+        try:
+            response = await self.client.aio.models.generate_content(
+                model=model_to_use,
+                contents=[
+                    types.Content(
+                        role="user", parts=[types.Part.from_text(text=prompt)]
+                    )
+                ],
+                config=types.GenerateContentConfig(
+                    max_output_tokens=16, temperature=0.0
+                ),
+            )
+            text = (response.text or "").strip().lower()
+            if text.startswith("yes"):
+                return True
+            if text.startswith("no"):
+                return False
+
+        except Exception as e:
+            logger.warning(f"Payment-issue classifier model call failed: {e}")
+
+        # Heuristic fallback if model doesn't give clear Yes/No or call failed
+        text = user_input.lower()
+        keywords = ["payment", "paid", "transaction", "txnid", "txn", "payment id"]
+        ui_terms = [
+            "buy",
+            "bought",
+            "show",
+            "shows",
+            "still",
+            "frontend",
+            "front end",
+            "button",
+        ]
+        if any(k in text for k in keywords) and any(u in text for u in ui_terms):
+            return True
+
+        phrases = [
+            "paid but",
+            "payment done but",
+            "payment successful but",
+            "i paid but",
+            "i have paid but",
+        ]
+        if any(p in text for p in phrases) and "buy" in text:
+            return True
+
+        return False
+
     # ------------------------------------------------------------------
     # Main query processing
     # ------------------------------------------------------------------
@@ -143,6 +216,19 @@ Remember: You represent Cognizance and IIT Roorkee. Be professional, accurate, a
         """
         history = self._build_history(chat_history)
         last_error: Optional[Exception] = None
+
+        # We'll ask the LLM to decide if this is a payment-issue report. Use the preferred
+        # model (if provided) as the classifier, otherwise use the primary model.
+        try:
+            classifier_model = (
+                preferred_model if preferred_model else self.model_names[0]
+            )
+            is_payment_issue = await self._is_payment_issue(
+                user_input, model_name=classifier_model
+            )
+        except Exception as e:
+            logger.warning(f"Payment-issue classification failed: {e}")
+            is_payment_issue = False
 
         # Determine model candidates: use preferred_model first if provided,
         # otherwise use the configured primary + fallbacks.
@@ -187,6 +273,18 @@ Remember: You represent Cognizance and IIT Roorkee. Be professional, accurate, a
                     )
 
                     answer = response.text
+
+                    # If this looks like the user reporting they've paid but the frontend still shows
+                    # a 'Buy' button, append the Google Form link for manual support escalation.
+                    if is_payment_issue:
+                        form_link = (
+                            "https://docs.google.com/forms/d/e/1FAIpQLSeeXxJbnIrt4ymCtLE8ckJyv-yrCFdTf_m_LlUU-6_eZnibLQ/viewform?usp=sharing&ouid=109669321796190597285"
+                        )
+                        # Keep response concise per system prompt; append a single short sentence.
+                        answer = (
+                            f"{answer.strip()} If you completed payment but the frontend still shows 'Buy' instead of 'Bought', "
+                            f"please fill this form for support: {form_link}"
+                        )
 
                     if model_name != self.model_names[0]:
                         logger.info(f"Responded using fallback model: {model_name}")
