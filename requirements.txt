@@ -8,7 +8,7 @@ pydantic-settings>=2.1,<2.3
 python-dotenv>=1.0,<1.1
 
 # Google GenAI SDK (Gemini)
-google-genai>=1.0
+google-genai>=3.7.0
 google-api-core>=2.15.0
 
 # Forms / uploads
