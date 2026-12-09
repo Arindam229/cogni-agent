@@ -15,4 +15,4 @@ google-api-core>=2.15.0
 python-multipart>=0.0.6,<0.0.8
 
 # Rate limiting
-slowapi>=0.1.9,<0.2
+slowapi>=0.1.10,<0.2
