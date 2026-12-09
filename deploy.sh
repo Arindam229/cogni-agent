@@ -6,6 +6,10 @@ set -e
 # Navigate to script directory
 cd "$(dirname "$0")"
 
+# Ensure NVM Node/PM2 is available in non-interactive shells
+export NVM_DIR="$HOME/.nvm"
+[ -s "$NVM_DIR/nvm.sh" ] && \. "$NVM_DIR/nvm.sh"
+
 echo "🚀 Starting Agent Deployment..."
 
 # --- Python Environment Setup ---
@@ -13,8 +17,10 @@ echo "🚀 Starting Agent Deployment..."
 BOOTSTRAP_DIR="$HOME/cogni_miniconda"
 PYTHON_EXEC="python3"
 
-# Check if we have a valid Python 3.9+
-if command -v python3.11 &> /dev/null; then
+# Check if we have a supported Python (3.9 - 3.12)
+if command -v python3.12 &> /dev/null; then
+    PYTHON_EXEC="python3.12"
+elif command -v python3.11 &> /dev/null; then
     PYTHON_EXEC="python3.11"
 elif command -v python3.10 &> /dev/null; then
     PYTHON_EXEC="python3.10"
@@ -22,32 +28,24 @@ elif command -v python3.9 &> /dev/null; then
     PYTHON_EXEC="python3.9"
 fi
 
-# Function to check version logic
+# Function to check version logic (3.9 - 3.12 required for pydantic<2.7 wheels)
 check_python_version() {
-    $1 -c 'import sys; exit(0 if sys.version_info >= (3, 9) else 1)' &> /dev/null
+    $1 -c "import sys; exit(0 if (3, 9) <= sys.version_info[:2] <= (3, 12) else 1)" &> /dev/null
 }
 
 if ! check_python_version "$PYTHON_EXEC"; then
-    echo "⚠️  System Python is too old or missing (Needs 3.9+)."
-    
+    echo "⚠️  System Python ($($PYTHON_EXEC --version 2>/dev/null || echo missing)) is outside 3.9-3.12."
+
     # Check if we already installed Miniconda
     if [ -f "$BOOTSTRAP_DIR/bin/python3" ]; then
         echo "✅ Using existing Miniconda at $BOOTSTRAP_DIR"
         PYTHON_EXEC="$BOOTSTRAP_DIR/bin/python3"
     else
-        echo "📦 Bootstrapping Miniconda (Local Python Installation)..."
-        
-        # Download Miniconda (Specific version for Ubuntu 18.04 / GLIBC 2.27)
-        # Using Python 3.9 version which is compatible
+        echo "📦 Bootstrapping Miniconda (Local Python 3.9 Installation)..."
         wget https://repo.anaconda.com/miniconda/Miniconda3-py39_4.12.0-Linux-x86_64.sh -O miniconda.sh
-        
-        # Install privately
         bash miniconda.sh -b -p "$BOOTSTRAP_DIR"
         rm miniconda.sh
-        
-        # Update path to use new python
         PYTHON_EXEC="$BOOTSTRAP_DIR/bin/python3"
-        
         echo "✅ Miniconda installed!"
     fi
 fi
@@ -56,18 +54,16 @@ echo "Using Python: $($PYTHON_EXEC --version)"
 
 # --- Deployment ---
 
-# 1. Pull latest changes
+# 1. Pull latest changes without wiping local deploy.sh compatibility fixes
 echo "📥 Pulling latest changes from main..."
 git fetch origin
-git reset --hard origin/main
+git merge --ff-only origin/main
 
 # 2. Setup/Update Virtual Environment (using the good python)
-NUM_VENV_CHECKS=0
 if [ -d "venv" ] && [ -f "venv/bin/python" ]; then
-    # Check if existing venv is the same version as our desired python
     VENV_VER=$(./venv/bin/python --version)
     DESIRED_VER=$($PYTHON_EXEC --version)
-    
+
     if [ "$VENV_VER" != "$DESIRED_VER" ]; then
         echo "⚠️  Existing venv is ($VENV_VER), but we need ($DESIRED_VER)."
         echo "♻️  Recreating venv..."
@@ -91,12 +87,12 @@ echo "📦 Installing requirements..."
 pip install -r requirements.txt
 
 # 4. Restart PM2 Process
-echo "Bg Restarting PM2 process..."
+echo "🔄 Restarting PM2 process..."
 if pm2 list | grep -q "cogni-agent"; then
     pm2 delete cogni-agent
 fi
 
-# Need to use the venv python explicitly for PM2 to persist correctly
 pm2 start ecosystem.config.js --interpreter ./venv/bin/python
+pm2 save
 
 echo "✅ Deployment Complete!"
