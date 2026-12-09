@@ -1,0 +1,10 @@
+version: 2
+updates:
+  - package-ecosystem: "pip"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    target-branch: "main"
+    ignore:
+      - dependency-name: "pydantic"
+        versions: [">=2.7.0"]
